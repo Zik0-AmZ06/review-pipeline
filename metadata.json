@@ -1,0 +1,8 @@
+{
+  "name": "E-Commerce Data Warehouse Dashboard",
+  "description": "E-commerce data warehouse analytics dashboard with monthly revenue, top products, customer retention cohorts, currency breakdown, and data quality documentation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
