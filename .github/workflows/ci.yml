@@ -65,6 +65,9 @@ jobs:
       - name: Type check
         run: npm run lint
 
+      - name: Run Vitest unit test suite
+        run: npm test
+
       - name: Build production bundle
         run: npm run build
 
