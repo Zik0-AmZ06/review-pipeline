@@ -1,9 +1,14 @@
 import { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Download, Search } from 'lucide-react';
-import { exportRowsToCsv, type WarehouseViewModel } from '../data/warehouse';
+import { ArrowDown, ArrowUp, Check, Code2, Copy, Download, Search } from 'lucide-react';
+import {
+  exportRowsToCsv,
+  type WarehouseFilters,
+  type WarehouseViewModel,
+} from '../data/warehouse';
 
 interface WarehouseExplorerViewProps {
   model: WarehouseViewModel;
+  filters: WarehouseFilters;
   normalizeFx: boolean;
 }
 
@@ -24,7 +29,8 @@ const MODEL_META: Record<
   fact_order_items: {
     label: 'fact_order_items',
     layer: 'Mart · Fact',
-    description: 'Completed order line items joined with order dates, customer regions, and FX rates.',
+    description:
+      'Completed order line items joined with order dates, customer regions, and FX rates.',
     columns: [
       { key: 'order_item_id', label: 'Item ID', align: 'right', mono: true },
       { key: 'order_id', label: 'Order ID', align: 'right', mono: true },
@@ -130,11 +136,16 @@ const MODEL_META: Record<
   },
 };
 
-export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
+const PAGE_SIZE = 50;
+
+export function WarehouseExplorerView({ model, filters }: WarehouseExplorerViewProps) {
   const [selectedTable, setSelectedTable] = useState<TableKey>('fact_order_items');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<string>('order_date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [showSql, setShowSql] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+  const [page, setPage] = useState(1);
 
   const meta = MODEL_META[selectedTable];
 
@@ -179,11 +190,40 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
     });
   }, [rawRows, meta.columns, search, sortKey, sortDir]);
 
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(
+    () => rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [rows, safePage]
+  );
+
+  // Dynamically generate exact PostgreSQL SQL corresponding to current table + filters
+  const generatedSql = useMemo(() => {
+    const cols = meta.columns.map((c) => `    ${c.key}`).join(',\n');
+    const clauses: string[] = [];
+    if (selectedTable === 'fact_order_items') {
+      clauses.push("status = 'completed'");
+      if (filters.year !== 'ALL') clauses.push(`year = ${filters.year}`);
+      if (filters.region !== 'ALL') clauses.push(`region = '${filters.region}'`);
+      if (filters.category !== 'ALL') clauses.push(`category = '${filters.category}'`);
+      if (filters.currency !== 'ALL') clauses.push(`currency = '${filters.currency}'`);
+    }
+    if (search.trim()) {
+      clauses.push(`-- client search filter: '%${search.trim().replace(/'/g, "''")}%'`);
+    }
+    const whereClause = clauses.length > 0 ? `\nWHERE ${clauses.join('\n  AND ')}` : '';
+    const validSortKey = meta.columns.some((c) => c.key === sortKey)
+      ? sortKey
+      : meta.columns[0].key;
+    return `SELECT\n${cols}\nFROM analytics.${selectedTable}${whereClause}\nORDER BY ${validSortKey} ${sortDir.toUpperCase()}\nLIMIT ${PAGE_SIZE} OFFSET ${(safePage - 1) * PAGE_SIZE};`;
+  }, [meta.columns, selectedTable, filters, search, sortKey, sortDir, safePage]);
+
   function handleSelectTable(table: TableKey) {
     setSelectedTable(table);
     setSortKey(MODEL_META[table].columns[0].key);
     setSortDir('asc');
     setSearch('');
+    setPage(1);
   }
 
   function handleSort(key: string) {
@@ -193,6 +233,13 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
       setSortKey(key);
       setSortDir('desc');
     }
+    setPage(1);
+  }
+
+  function handleCopySql() {
+    navigator.clipboard?.writeText(generatedSql);
+    setCopiedSql(true);
+    window.setTimeout(() => setCopiedSql(false), 1800);
   }
 
   return (
@@ -215,17 +262,33 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
               placeholder={`Filter ${meta.label}...`}
-              className="h-9 w-56 rounded-md border border-slate-200 bg-white pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              className="h-9 w-52 rounded-md border border-slate-200 bg-white pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSql((prev) => !prev)}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              showSql
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+            {showSql ? 'Hide SQL' : 'View SQL'}
+          </button>
 
           <button
             type="button"
@@ -239,6 +302,31 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
         </div>
       </div>
 
+      {showSql && (
+        <section className="rounded-lg border border-slate-200 bg-slate-950 p-4 text-slate-100">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+            <span className="font-mono text-xs text-slate-400">
+              Equivalent PostgreSQL Query (live filters applied)
+            </span>
+            <button
+              type="button"
+              onClick={handleCopySql}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 whitespace-nowrap hover:bg-slate-800"
+            >
+              {copiedSql ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedSql ? 'Copied' : 'Copy SQL'}
+            </button>
+          </div>
+          <pre className="mt-3 overflow-x-auto font-mono text-xs leading-relaxed text-slate-200">
+            <code>{generatedSql}</code>
+          </pre>
+        </section>
+      )}
+
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 px-5 py-4">
           <div>
@@ -246,12 +334,12 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
             <p className="mt-0.5 text-sm text-slate-500">{meta.description}</p>
           </div>
           <div className="text-xs text-slate-500 tabular-nums">
-            {meta.layer} <span aria-hidden="true">·</span> {rows.length} rows
+            {meta.layer} <span aria-hidden="true">·</span> {rows.length.toLocaleString()} rows
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          {rows.length === 0 ? (
+          {paginatedRows.length === 0 ? (
             <div className="px-5 py-12 text-center text-sm text-slate-500">
               No records found matching the active search or warehouse filters.
             </div>
@@ -289,7 +377,7 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((row, idx) => (
+                {paginatedRows.map((row, idx) => (
                   <tr key={idx} className="hover:bg-slate-50/70">
                     {meta.columns.map((col) => {
                       const raw = row[col.key];
@@ -319,6 +407,37 @@ export function WarehouseExplorerView({ model }: WarehouseExplorerViewProps) {
             </table>
           )}
         </div>
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Showing {((safePage - 1) * PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min(safePage * PAGE_SIZE, rows.length).toLocaleString()} of{' '}
+              {rows.length.toLocaleString()} rows
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="font-mono tabular-nums">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

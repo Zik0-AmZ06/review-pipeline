@@ -14,13 +14,15 @@ import {
   Area,
 } from 'recharts';
 import { ArrowRight } from 'lucide-react';
-import type { WarehouseViewModel } from '../data/warehouse';
+import type { WarehouseFilters, WarehouseViewModel } from '../data/warehouse';
 
 interface OverviewViewProps {
   model: WarehouseViewModel;
   normalizeFx: boolean;
+  filters: WarehouseFilters;
+  onUpdateFilter: (patch: Partial<WarehouseFilters>) => void;
   onResetFilters: () => void;
-  onNavigate: (view: 'retention' | 'explorer' | 'quality') => void;
+  onNavigate: (view: 'pipeline' | 'retention' | 'explorer' | 'quality') => void;
 }
 
 const PRODUCT_BLUES = [
@@ -59,9 +61,16 @@ function formatAxisMoney(value: number, normalizeFx: boolean): string {
   return normalizeFx ? `$${rounded}` : rounded;
 }
 
+function formatDelta(pct: number): string {
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(1)}%`;
+}
+
 export function OverviewView({
   model,
   normalizeFx,
+  filters,
+  onUpdateFilter,
   onResetFilters,
   onNavigate,
 }: OverviewViewProps) {
@@ -74,6 +83,28 @@ export function OverviewView({
       running = Math.round((running + row.revenue) * 100) / 100;
       return { ...row, cumulative: running };
     });
+  }, [model.monthlyRevenue]);
+
+  // Real period-over-period growth (latest N months vs prior N months)
+  const periodGrowth = useMemo(() => {
+    const months = model.monthlyRevenue;
+    if (months.length < 4) return null;
+    const windowSize = months.length >= 6 ? 3 : Math.floor(months.length / 2);
+    const recent = months.slice(-windowSize);
+    const prior = months.slice(-windowSize * 2, -windowSize);
+
+    const recentRev = recent.reduce((s, m) => s + m.revenue, 0);
+    const priorRev = prior.reduce((s, m) => s + m.revenue, 0);
+    const recentOrders = recent.reduce((s, m) => s + m.orders, 0);
+    const priorOrders = prior.reduce((s, m) => s + m.orders, 0);
+    const recentAov = recentOrders > 0 ? recentRev / recentOrders : 0;
+    const priorAov = priorOrders > 0 ? priorRev / priorOrders : 0;
+
+    return {
+      windowLabel: `vs prior ${windowSize} mo`,
+      revPct: priorRev > 0 ? ((recentRev - priorRev) / priorRev) * 100 : null,
+      aovPct: priorAov > 0 ? ((recentAov - priorAov) / priorAov) * 100 : null,
+    };
   }, [model.monthlyRevenue]);
 
   if (model.factItems.length === 0) {
@@ -99,7 +130,7 @@ export function OverviewView({
 
   return (
     <div className="space-y-8">
-      {/* 4-Column KPI Row */}
+      {/* 4-Column KPI Row with Real Computed Period Deltas */}
       <section
         aria-label="Key Performance Indicators"
         className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
@@ -111,8 +142,21 @@ export function OverviewView({
           <div className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
             {formatMoney(model.totalRevenue, normalizeFx)}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {model.totalOrders} completed orders · {model.totalUnits} units
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
+            {periodGrowth?.revPct !== null && periodGrowth?.revPct !== undefined && (
+              <span
+                className={
+                  periodGrowth.revPct >= 0
+                    ? 'font-mono font-semibold text-emerald-700'
+                    : 'font-mono font-semibold text-red-700'
+                }
+              >
+                {formatDelta(periodGrowth.revPct)} {periodGrowth.windowLabel}
+              </span>
+            )}
+            <span>
+              {model.totalOrders.toLocaleString()} orders · {model.totalUnits.toLocaleString()} units
+            </span>
           </div>
         </div>
 
@@ -121,19 +165,30 @@ export function OverviewView({
           <div className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
             {formatMoney(model.avgOrderValue, normalizeFx)}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            Across {model.factItems.length} order line items
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
+            {periodGrowth?.aovPct !== null && periodGrowth?.aovPct !== undefined && (
+              <span
+                className={
+                  periodGrowth.aovPct >= 0
+                    ? 'font-mono font-semibold text-emerald-700'
+                    : 'font-mono font-semibold text-red-700'
+                }
+              >
+                {formatDelta(periodGrowth.aovPct)} {periodGrowth.windowLabel}
+              </span>
+            )}
+            <span>{model.factItems.length.toLocaleString()} line items</span>
           </div>
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Active Customers</div>
           <div className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
-            {model.returning.total_customers}
+            {model.returning.total_customers.toLocaleString()}
           </div>
           <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {model.returning.returning_customers} returning · {model.returning.one_time_customers}{' '}
-            one-time
+            {model.returning.returning_customers.toLocaleString()} returning ·{' '}
+            {model.returning.one_time_customers.toLocaleString()} one-time
           </div>
         </div>
 
@@ -307,7 +362,7 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Mid Grid: Top 10 Products (Horizontal Bar) + Region / Category Breakdown */}
+      {/* Mid Grid: Top 10 Products (Horizontal Bar) + Interactive Cross-Filter Segment Breakdown */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
         <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7">
           <div className="flex items-baseline justify-between gap-2">
@@ -322,7 +377,7 @@ export function OverviewView({
               onClick={() => onNavigate('explorer')}
               className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 whitespace-nowrap shrink-0 hover:text-blue-900"
             >
-              Inspect catalog
+              Inspect SQL & catalog
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -389,7 +444,7 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">Segment Breakdown</h2>
-              <p className="mt-0.5 text-sm text-slate-500">Revenue concentration by dimension.</p>
+              <p className="mt-0.5 text-sm text-slate-500">Click any row to cross-filter.</p>
             </div>
             <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
               <button
@@ -417,81 +472,111 @@ export function OverviewView({
             </div>
           </div>
 
-          <div className="mt-5 flex-1 space-y-4">
+          <div className="mt-5 flex-1 space-y-2.5">
             {breakdownTab === 'region'
-              ? model.regionBreakdown.map((reg) => (
-                  <div key={reg.region} className="space-y-1.5">
-                    <div className="flex items-baseline justify-between text-sm">
-                      <span className="font-medium text-slate-900">{reg.region}</span>
-                      <span className="font-mono text-xs font-medium text-slate-900 tabular-nums">
-                        {formatMoney(reg.revenue, normalizeFx)} ({reg.share_pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-blue-700"
-                        style={{ width: `${Math.min(100, reg.share_pct)}%` }}
-                      />
-                    </div>
-                    <div className="text-xs text-slate-500 tabular-nums">
-                      {reg.orders} orders · {reg.customers} customers
-                    </div>
-                  </div>
-                ))
-              : model.categoryBreakdown.map((cat) => (
-                  <div key={cat.category} className="space-y-1.5">
-                    <div className="flex items-baseline justify-between text-sm">
-                      <span className="font-medium text-slate-900">{cat.category}</span>
-                      <span className="font-mono text-xs font-medium text-slate-900 tabular-nums">
-                        {formatMoney(cat.revenue, normalizeFx)} ({cat.share_pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-blue-700"
-                        style={{ width: `${Math.min(100, cat.share_pct)}%` }}
-                      />
-                    </div>
-                    <div className="text-xs text-slate-500 tabular-nums">{cat.units} units sold</div>
-                  </div>
-                ))}
+              ? model.regionBreakdown.map((reg) => {
+                  const isActive = filters.region === reg.region;
+                  return (
+                    <button
+                      key={reg.region}
+                      type="button"
+                      onClick={() =>
+                        onUpdateFilter({ region: isActive ? 'ALL' : reg.region })
+                      }
+                      className={`block w-full rounded-md p-2.5 text-left transition-colors ${
+                        isActive ? 'bg-blue-50/70 ring-1 ring-blue-200' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between text-sm">
+                        <span className="font-medium text-slate-900">{reg.region}</span>
+                        <span className="font-mono text-xs font-medium text-slate-900 tabular-nums">
+                          {formatMoney(reg.revenue, normalizeFx)} ({reg.share_pct}%)
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className="h-full rounded-full bg-blue-700"
+                          style={{ width: `${Math.min(100, reg.share_pct)}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 text-xs text-slate-500 tabular-nums">
+                        {reg.orders.toLocaleString()} orders · {reg.customers.toLocaleString()}{' '}
+                        customers
+                      </div>
+                    </button>
+                  );
+                })
+              : model.categoryBreakdown.map((cat) => {
+                  const isActive = filters.category === cat.category;
+                  return (
+                    <button
+                      key={cat.category}
+                      type="button"
+                      onClick={() =>
+                        onUpdateFilter({ category: isActive ? 'ALL' : cat.category })
+                      }
+                      className={`block w-full rounded-md p-2.5 text-left transition-colors ${
+                        isActive ? 'bg-blue-50/70 ring-1 ring-blue-200' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between text-sm">
+                        <span className="font-medium text-slate-900">{cat.category}</span>
+                        <span className="font-mono text-xs font-medium text-slate-900 tabular-nums">
+                          {formatMoney(cat.revenue, normalizeFx)} ({cat.share_pct}%)
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className="h-full rounded-full bg-blue-700"
+                          style={{ width: `${Math.min(100, cat.share_pct)}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 text-xs text-slate-500 tabular-nums">
+                        {cat.units.toLocaleString()} units sold
+                      </div>
+                    </button>
+                  );
+                })}
           </div>
 
-          {/* Pipeline Audit Callout Link */}
-          {model.audit.discrepancies.length > 0 && (
-            <div className="mt-6 border-t border-slate-200 pt-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-xs text-slate-600">
-                  <span className="font-semibold text-red-700">
-                    {model.audit.discrepancies.length} reconciliation mismatches
-                  </span>{' '}
-                  and{' '}
-                  <span className="font-semibold text-amber-700">
-                    {model.audit.priceDrifts.length} price drifts
-                  </span>{' '}
-                  detected in raw CSVs.
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('quality')}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 whitespace-nowrap shrink-0 hover:text-blue-900"
-                >
-                  Audit log
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
+          {/* Engineering Quick Links */}
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs">
+            <div className="text-slate-600">
+              <span className="font-semibold text-red-700">
+                {model.audit.discrepancies.length} header mismatches
+              </span>{' '}
+              ·{' '}
+              <span className="font-semibold text-amber-700">
+                {model.audit.priceDrifts.length} price drifts
+              </span>
             </div>
-          )}
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => onNavigate('pipeline')}
+                className="font-medium text-blue-700 whitespace-nowrap hover:text-blue-900"
+              >
+                Lineage DAG →
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('quality')}
+                className="font-medium text-blue-700 whitespace-nowrap hover:text-blue-900"
+              >
+                Audit log →
+              </button>
+            </div>
+          </div>
         </section>
       </div>
 
-      {/* Bottom Row: Currency Donut + Structured Table & Retention Summary */}
+      {/* Bottom Row: Currency Donut + Cross-Filter Table & Retention Summary */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
         <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Revenue by Currency</h2>
             <p className="mt-0.5 text-sm text-slate-500">
-              Original order currency distribution with FX conversion comparison.
+              Click any currency row to filter the warehouse view.
             </p>
           </div>
 
@@ -556,33 +641,51 @@ export function OverviewView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {model.currencyBreakdown.map((row, idx) => (
-                    <tr key={row.currency} className="hover:bg-slate-50/70">
-                      <td className="py-2 pr-3 font-mono font-semibold text-slate-900">
-                        <span
-                          className="mr-2 inline-block h-2.5 w-2.5 rounded-xs align-middle"
-                          style={{
-                            backgroundColor:
-                              CURRENCY_COLORS[row.currency] ??
-                              FALLBACK_COLORS[idx % FALLBACK_COLORS.length],
-                          }}
-                        />
-                        {row.currency}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono text-slate-700 tabular-nums">
-                        {row.orders}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono text-slate-600 tabular-nums">
-                        {row.nominal_revenue.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono font-medium text-slate-900 tabular-nums">
-                        ${row.usd_revenue.toFixed(2)}
-                      </td>
-                      <td className="py-2 pl-3 text-right font-mono text-slate-600 tabular-nums">
-                        {row.share_pct}%
-                      </td>
-                    </tr>
-                  ))}
+                  {model.currencyBreakdown.map((row, idx) => {
+                    const isActive = filters.currency === row.currency;
+                    return (
+                      <tr
+                        key={row.currency}
+                        onClick={() =>
+                          onUpdateFilter({ currency: isActive ? 'ALL' : row.currency })
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isActive ? 'bg-blue-50/70' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-2 pr-3 font-mono font-semibold text-slate-900">
+                          <span
+                            className="mr-2 inline-block h-2.5 w-2.5 rounded-xs align-middle"
+                            style={{
+                              backgroundColor:
+                                CURRENCY_COLORS[row.currency] ??
+                                FALLBACK_COLORS[idx % FALLBACK_COLORS.length],
+                            }}
+                          />
+                          {row.currency}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-700 tabular-nums">
+                          {row.orders.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-600 tabular-nums">
+                          {row.nominal_revenue.toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-medium text-slate-900 tabular-nums">
+                          $
+                          {row.usd_revenue.toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </td>
+                        <td className="py-2 pl-3 text-right font-mono text-slate-600 tabular-nums">
+                          {row.share_pct}%
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -625,19 +728,19 @@ export function OverviewView({
               <div className="flex items-center justify-between">
                 <dt className="text-slate-500">Total active customers</dt>
                 <dd className="font-mono font-medium text-slate-900 tabular-nums">
-                  {model.returning.total_customers}
+                  {model.returning.total_customers.toLocaleString()}
                 </dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-slate-500">Returning customers (2+ orders)</dt>
                 <dd className="font-mono font-medium text-blue-700 tabular-nums">
-                  {model.returning.returning_customers}
+                  {model.returning.returning_customers.toLocaleString()}
                 </dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-slate-500">One-time customers</dt>
                 <dd className="font-mono font-medium text-slate-700 tabular-nums">
-                  {model.returning.one_time_customers}
+                  {model.returning.one_time_customers.toLocaleString()}
                 </dd>
               </div>
             </dl>

@@ -3,6 +3,7 @@ import {
   BarChart3,
   Database,
   Download,
+  GitBranch,
   Menu,
   RotateCcw,
   ShieldCheck,
@@ -19,15 +20,19 @@ import {
   type RawCsvBundle,
   type WarehouseFilters,
 } from './data/warehouse';
+import { buildIncrementalBatch, getProductionScaleBundle } from './data/scaleDataset';
 import { OverviewView } from './components/OverviewView';
+import { PipelineLineageView } from './components/PipelineLineageView';
 import { RetentionView } from './components/RetentionView';
 import { WarehouseExplorerView } from './components/WarehouseExplorerView';
 import { DataQualityView } from './components/DataQualityView';
 
-type ActiveView = 'overview' | 'retention' | 'explorer' | 'quality';
+type ActiveView = 'overview' | 'pipeline' | 'retention' | 'explorer' | 'quality';
+type DatasetPreset = 'scale' | 'repo';
 
 const NAV_ITEMS: { id: ActiveView; label: string; breadcrumb: string; icon: typeof BarChart3 }[] = [
   { id: 'overview', label: 'Executive Overview', breadcrumb: 'Executive Overview', icon: BarChart3 },
+  { id: 'pipeline', label: 'Pipeline & Lineage', breadcrumb: 'Pipeline & Lineage', icon: GitBranch },
   { id: 'retention', label: 'Customer Retention', breadcrumb: 'Customer Retention', icon: Users },
   { id: 'explorer', label: 'Warehouse Explorer', breadcrumb: 'Warehouse Explorer', icon: Database },
   { id: 'quality', label: 'Data Quality & Audit', breadcrumb: 'Data Quality & Audit', icon: ShieldCheck },
@@ -37,8 +42,13 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [csvBundle, setCsvBundle] = useState<RawCsvBundle>(DEFAULT_CSV_BUNDLE);
+  // Default to deterministic production-scale dataset (1,200+ orders) with 1-click toggle to exact Repo CSVs (30 orders)
+  const [datasetPreset, setDatasetPreset] = useState<DatasetPreset>('scale');
+  const [csvBundle, setCsvBundle] = useState<RawCsvBundle>(() => getProductionScaleBundle());
   const [isCustomData, setIsCustomData] = useState(false);
+  const [batchHistory, setBatchHistory] = useState<
+    { batch: number; newOrders: number; newItems: number; quarantined: number }[]
+  >([]);
 
   const [filters, setFilters] = useState<WarehouseFilters>(INITIAL_FILTERS);
   const [normalizeFx, setNormalizeFx] = useState(true);
@@ -59,6 +69,14 @@ export default function App() {
     filters.currency !== 'ALL';
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeView) ?? NAV_ITEMS[0];
+
+  function handleSwitchPreset(preset: DatasetPreset) {
+    setDatasetPreset(preset);
+    setCsvBundle(preset === 'scale' ? getProductionScaleBundle() : DEFAULT_CSV_BUNDLE);
+    setIsCustomData(false);
+    setBatchHistory([]);
+    setFilters(INITIAL_FILTERS);
+  }
 
   async function handleFetchLiveFx() {
     setIsFetchingFx(true);
@@ -94,9 +112,28 @@ export default function App() {
     setIsCustomData(true);
   }
 
+  function handleRunIncrementalBatch() {
+    const nextBatchNum = batchHistory.length + 1;
+    const { nextBundle, newOrders, newItems, newBadRows } = buildIncrementalBatch(
+      csvBundle,
+      nextBatchNum
+    );
+    setCsvBundle(nextBundle);
+    setIsCustomData(true);
+    setBatchHistory((prev) => [
+      ...prev,
+      { batch: nextBatchNum, newOrders, newItems, quarantined: newBadRows },
+    ]);
+  }
+
   function handleResetData() {
-    setCsvBundle(DEFAULT_CSV_BUNDLE);
+    setCsvBundle(datasetPreset === 'scale' ? getProductionScaleBundle() : DEFAULT_CSV_BUNDLE);
     setIsCustomData(false);
+    setBatchHistory([]);
+  }
+
+  function handleUpdateFilter(patch: Partial<WarehouseFilters>) {
+    setFilters((prev) => ({ ...prev, ...patch }));
   }
 
   function handleResetFilters() {
@@ -114,6 +151,54 @@ export default function App() {
     setActiveView(view);
     setMobileMenuOpen(false);
   }
+
+  const sidebarFooter = (
+    <div className="border-t border-slate-200 px-4 py-4">
+      <div className="text-xs font-medium text-slate-700">Warehouse Dataset</div>
+      <div
+        className="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-1"
+        role="group"
+        aria-label="Dataset scale preset"
+      >
+        <button
+          type="button"
+          onClick={() => handleSwitchPreset('scale')}
+          className={`rounded-md px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            datasetPreset === 'scale'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Scale (1.2k)
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSwitchPreset('repo')}
+          className={`rounded-md px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            datasetPreset === 'repo'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Repo CSV
+        </button>
+      </div>
+      <div className="mt-2.5 font-mono text-[11px] text-slate-500 tabular-nums">
+        {model.audit.factOrderItems.toLocaleString()} facts ·{' '}
+        {model.audit.dimCustomersCount.toLocaleString()} customers
+      </div>
+      {isCustomData && (
+        <button
+          type="button"
+          onClick={handleResetData}
+          className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900"
+        >
+          <RotateCcw className="h-3 w-3" />
+          Reset dataset
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="flex min-h-screen bg-white text-slate-900">
@@ -147,24 +232,7 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-slate-200 px-5 py-4 text-xs text-slate-500">
-          <div className="font-medium text-slate-700">
-            {isCustomData ? 'Custom CSV Session' : 'Bundled CSV Warehouse'}
-          </div>
-          <div className="mt-1 font-mono tabular-nums">
-            {model.audit.factOrderItems} facts · {model.audit.dimCustomersCount} customers
-          </div>
-          {isCustomData && (
-            <button
-              type="button"
-              onClick={handleResetData}
-              className="mt-2.5 inline-flex items-center gap-1.5 font-medium text-blue-700 hover:text-blue-900"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Restore bundled data
-            </button>
-          )}
-        </div>
+        {sidebarFooter}
       </aside>
 
       {/* Mobile Drawer */}
@@ -210,6 +278,7 @@ export default function App() {
                 );
               })}
             </nav>
+            {sidebarFooter}
           </aside>
         </div>
       )}
@@ -250,14 +319,14 @@ export default function App() {
         </header>
 
         {/* Global Workspace Filter & FX Toolbar (shown on analytical views) */}
-        {activeView !== 'quality' && (
+        {activeView !== 'quality' && activeView !== 'pipeline' && (
           <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-3 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <select
                   aria-label="Filter by year"
                   value={filters.year}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, year: e.target.value }))}
+                  onChange={(e) => handleUpdateFilter({ year: e.target.value })}
                   className="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
                 >
                   <option value="ALL">All Years</option>
@@ -271,7 +340,7 @@ export default function App() {
                 <select
                   aria-label="Filter by region"
                   value={filters.region}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, region: e.target.value }))}
+                  onChange={(e) => handleUpdateFilter({ region: e.target.value })}
                   className="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
                 >
                   <option value="ALL">All Regions</option>
@@ -285,7 +354,7 @@ export default function App() {
                 <select
                   aria-label="Filter by product category"
                   value={filters.category}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, category: e.target.value }))}
+                  onChange={(e) => handleUpdateFilter({ category: e.target.value })}
                   className="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
                 >
                   <option value="ALL">All Categories</option>
@@ -299,7 +368,7 @@ export default function App() {
                 <select
                   aria-label="Filter by currency"
                   value={filters.currency}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, currency: e.target.value }))}
+                  onChange={(e) => handleUpdateFilter({ currency: e.target.value })}
                   className="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
                 >
                   <option value="ALL">All Currencies</option>
@@ -360,8 +429,19 @@ export default function App() {
             <OverviewView
               model={model}
               normalizeFx={normalizeFx}
+              filters={filters}
+              onUpdateFilter={handleUpdateFilter}
               onResetFilters={handleResetFilters}
               onNavigate={(target) => setActiveView(target)}
+            />
+          )}
+
+          {activeView === 'pipeline' && (
+            <PipelineLineageView
+              model={model}
+              batchHistory={batchHistory}
+              onRunIncrementalBatch={handleRunIncrementalBatch}
+              onNavigateQuality={() => setActiveView('quality')}
             />
           )}
 
@@ -370,7 +450,11 @@ export default function App() {
           )}
 
           {activeView === 'explorer' && (
-            <WarehouseExplorerView model={model} normalizeFx={normalizeFx} />
+            <WarehouseExplorerView
+              model={model}
+              filters={filters}
+              normalizeFx={normalizeFx}
+            />
           )}
 
           {activeView === 'quality' && (

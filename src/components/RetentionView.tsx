@@ -8,6 +8,8 @@ interface RetentionViewProps {
   normalizeFx: boolean;
 }
 
+const PAGE_SIZE = 25;
+
 function formatMoney(value: number, normalizeFx: boolean): string {
   const formatted = value.toLocaleString('en-US', {
     minimumFractionDigits: 2,
@@ -19,6 +21,7 @@ function formatMoney(value: number, normalizeFx: boolean): string {
 export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
   const [segment, setSegment] = useState<'all' | 'returning' | 'one_time'>('all');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
 
   const filteredCustomers = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -40,6 +43,13 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
       });
   }, [model.dimCustomers, segment, search]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const visibleCustomers = useMemo(
+    () => filteredCustomers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredCustomers, safePage]
+  );
+
   return (
     <div className="space-y-8">
       {/* Retention KPI Row */}
@@ -49,21 +59,22 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {model.returning.return_rate_pct}%
           </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {model.returning.returning_customers} of {model.returning.total_customers} active customers
+          <div className="mt-1 text-xs text-slate-500 tabular-nums">
+            {model.returning.returning_customers.toLocaleString()} of{' '}
+            {model.returning.total_customers.toLocaleString()} active customers
           </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Returning Customers</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {model.returning.returning_customers}
+            {model.returning.returning_customers.toLocaleString()}
           </div>
           <div className="mt-1 text-xs text-slate-500">2 or more completed orders</div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">One-Time Buyers</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {model.returning.one_time_customers}
+            {model.returning.one_time_customers.toLocaleString()}
           </div>
           <div className="mt-1 text-xs text-slate-500">Single completed order in scope</div>
         </div>
@@ -93,9 +104,10 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
       <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">Customer Activity Breakdown</h2>
-            <p className="mt-0.5 text-sm text-slate-500">
-              {filteredCustomers.length} matching customers · sorted by lifetime value
+            <h2 className="text-lg font-semibold text-slate-900">Customer Lifetime Value Ledger</h2>
+            <p className="mt-0.5 text-sm text-slate-500 tabular-nums">
+              {filteredCustomers.length.toLocaleString()} matching customers · sorted by completed
+              spend
             </p>
           </div>
 
@@ -111,7 +123,10 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setSegment(key)}
+                  onClick={() => {
+                    setSegment(key);
+                    setPage(1);
+                  }}
                   className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     segment === key
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -128,7 +143,10 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
               <input
                 type="search"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Search customer or country..."
                 className="h-9 w-56 rounded-md border border-slate-200 bg-white pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
@@ -137,7 +155,7 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
         </div>
 
         <div className="mt-4 overflow-x-auto">
-          {filteredCustomers.length === 0 ? (
+          {visibleCustomers.length === 0 ? (
             <div className="py-10 text-center text-sm text-slate-500">
               No customers match your search or segment filter.
             </div>
@@ -157,7 +175,7 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredCustomers.map((customer) => (
+                {visibleCustomers.map((customer) => (
                   <tr key={customer.customer_id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 pr-4">
                       <div className="font-medium text-slate-900">{customer.full_name}</div>
@@ -194,6 +212,37 @@ export function RetentionView({ model, normalizeFx }: RetentionViewProps) {
             </table>
           )}
         </div>
+
+        {totalPages > 1 && (
+          <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Showing {((safePage - 1) * PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min(safePage * PAGE_SIZE, filteredCustomers.length).toLocaleString()} of{' '}
+              {filteredCustomers.length.toLocaleString()} customers
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="font-mono tabular-nums">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
